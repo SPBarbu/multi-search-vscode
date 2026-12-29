@@ -175,6 +175,11 @@
           "default": false,
           "description": "Show 'Files to include' and 'Files to exclude' filters by default in the search panel."
         },
+        "multiSearch.defaultIncludePath": {
+          "type": "string",
+          "default": "*",
+          "description": "Initial 'Files to include' pattern in the search panel. Use * for the whole workspace or an empty string for the current file."
+        },
         "multiSearch.maxThreads": {
           "type": "number",
           "default": 0,

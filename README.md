@@ -28,7 +28,7 @@ A powerful VSCode extension that allows you to **search and highlight multiple t
 - **Quick Navigation** - Jump between matches with keyboard shortcuts.
 - **Fast Performance** - Powered by ripgrep for lightning-fast file searches.
 - **Flexible Result Display** - View global search results in two modes:
-    - **Tree View** - Shows results organized by folder structure (default)
+    - **Tree View** (default) - Combines folders into one expandable path until a folder contains a matching file or branches into multiple result folders. For example, `native/debug/eve/src` can expand directly to show `services.md`.
     - **Flat View** - Shows results as a simple path list
 
 ## Installation
@@ -60,6 +60,28 @@ npm run compile
 ```
 
 Then press F5 to launch the Extension Development Host.
+
+### Local build for VS Code Dev Containers
+
+Build once on the host with Node.js 22 and npm:
+
+```bash
+npm ci --ignore-scripts
+npm run package -- 1.0.2 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
+```
+
+Copy the VSIX into the container or use a bind-mounted directory. In a VS Code
+terminal connected to the container, run:
+
+```bash
+rg --version
+code --install-extension /path/in/container/multi-search-compact.vsix --force
+code --list-extensions --show-versions | grep -i '^ghizmo\.multi-search@'
+```
+
+Install `ripgrep` in the container if `rg` is missing. Reload the VS Code window
+after installation. This build replaces the Marketplace version of `Ghizmo.multi-search`
+in that container; it does not require Node.js or npm there.
 
 ## Usage
 
@@ -155,6 +177,15 @@ Show file include/exclude filters by default in the search panel.
 
 - **Type:** boolean
 - **Default:** `false`
+
+### `multiSearch.defaultIncludePath`
+
+The panel starts with `*` in **Files to include**, even when filters are hidden.
+Use `...` to edit it or clear it to search only the current file. The panel
+keeps your edits for subsequent searches. **Find in Folder** still uses the
+selected folder, and Ctrl+F still searches the current file.
+
+Set this to another pattern or `""` and reload the window to change the default.
 
 ### `multiSearch.maxThreads`
 

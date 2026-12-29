@@ -2,3 +2,7 @@
 .vscode-test/
 src/
 .gitignore
+out/test/**
+out/**/*.map
+node_modules/**
+!node_modules/@vscode/codicons/**

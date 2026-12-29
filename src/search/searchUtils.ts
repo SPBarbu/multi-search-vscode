@@ -88,8 +88,7 @@ export function shouldSearchInFile(fileUri: vscode.Uri, globPattern: string): bo
     const workspaceFolder = vscode.workspace.getWorkspaceFolder(fileUri);
     if (!workspaceFolder) return false;
 
-    // Global search (pattern is "." or empty) - search all files in workspace
-    if (globPattern === '.' || globPattern === '' || globPattern === '**' || globPattern === '**/*') {
+    if (globPattern === '.' || globPattern === '' || globPattern === '*' || globPattern === '**' || globPattern === '**/*') {
         return true;
     }
 

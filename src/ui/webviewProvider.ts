@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
+import { escapeHtml } from '../search/searchUtils';
 import { SearchHighlight } from '../types';
+import { buildFolderTree } from './folderTree';
 
 /**
  * Interface for the dependencies that MultipleFindViewProvider needs.
@@ -326,6 +328,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
 
     private _getHtmlForWebview(webview: vscode.Webview) {
         const codiconsUri = webview.asWebviewUri(vscode.Uri.joinPath(this._extensionUri, 'node_modules', '@vscode/codicons', 'dist', 'codicon.css'));
+        const defaultIncludePath = vscode.workspace.getConfiguration('multiSearch').get<string>('defaultIncludePath', '*');
         return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -835,6 +838,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         .folder-name {
             font-weight: bold;
             color: var(--vscode-foreground);
+            overflow-wrap: anywhere;
         }
         .folder-match-count {
             margin-left: 6px;
@@ -1137,7 +1141,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         <div id="fileFiltersSection" style="display: ${vscode.workspace.getConfiguration('multiSearch').get('showFileFiltersByDefault', false) ? 'block' : 'none'};">
             <div class="search-input-wrapper" style="margin-bottom: 4px;">
                 <div class="input-box">
-                    <input type="text" id="pathInput" placeholder="File paths to include" />
+                    <input type="text" id="pathInput" value="${escapeHtml(defaultIncludePath)}" placeholder="File paths to include" />
                 </div>
             </div>
             <div class="search-input-wrapper">
@@ -1214,7 +1218,6 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 isRegex: isRegex,
                 isCaseSensitive: isCaseSensitive,
                 isWholeWord: isWholeWord,
-                workspaceRoot: workspaceRoot,
                 expandedState: expandedState
             });
         }
@@ -2408,111 +2411,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
             });
         }
 
-        function findCommonPathPrefix(fileMatchDetails) {
-            if (fileMatchDetails.length === 0) return [];
-
-            // Split all paths into parts
-            const allPaths = fileMatchDetails.map(f => f.filePath.split('/').slice(0, -1)); // Exclude filename
-
-            if (allPaths.length === 1) return allPaths[0];
-
-            // Find common prefix
-            const commonPrefix = [];
-            const minLength = Math.min(...allPaths.map(p => p.length));
-
-            for (let i = 0; i < minLength; i++) {
-                const part = allPaths[0][i];
-                if (allPaths.every(path => path[i] === part)) {
-                    commonPrefix.push(part);
-                } else {
-                    break;
-                }
-            }
-
-            return commonPrefix;
-        }
-
-        function buildFolderTree(fileMatchDetails) {
-            // Find common path prefix to collapse
-            const commonPrefix = findCommonPathPrefix(fileMatchDetails);
-            const commonPrefixLength = commonPrefix.length;
-
-            // Create a tree structure: { folderPath: { files: [...], subfolders: {...} } }
-            const tree = {};
-
-            fileMatchDetails.forEach(fileDetail => {
-                const parts = fileDetail.filePath.split('/');
-                const fileName = parts[parts.length - 1];
-                const folderParts = parts.slice(0, -1);
-
-                // Remove common prefix from folder parts
-                const relativeFolderParts = folderParts.slice(commonPrefixLength);
-
-                // If no folders remain after removing prefix, files go at root
-                if (relativeFolderParts.length === 0) {
-                    // Create a single root node for the common prefix
-                    const commonPathStr = commonPrefix.join('/');
-                    if (!tree[commonPathStr]) {
-                        tree[commonPathStr] = {
-                            name: commonPathStr || '.',
-                            fullPath: commonPathStr || '.',
-                            files: [],
-                            subfolders: {}
-                        };
-                    }
-                    tree[commonPathStr].files.push({
-                        name: fileName,
-                        fullPath: fileDetail.filePath,
-                        detail: fileDetail
-                    });
-                } else {
-                    // Navigate/create folder structure
-                    let currentLevel = tree;
-                    let currentPath = commonPrefix.join('/');
-
-                    relativeFolderParts.forEach((folderName, index) => {
-                        currentPath += (currentPath ? '/' : '') + folderName;
-
-                        if (!currentLevel[folderName]) {
-                            currentLevel[folderName] = {
-                                name: folderName,
-                                fullPath: currentPath,
-                                files: [],
-                                subfolders: {}
-                            };
-                        }
-                        currentLevel = currentLevel[folderName].subfolders;
-                    });
-
-                    // Add file to the last folder level
-                    const targetLevel = relativeFolderParts.length > 1 ?
-                        relativeFolderParts.slice(0, -1).reduce((level, name) => level[name].subfolders, tree) :
-                        tree;
-
-                    const lastFolder = relativeFolderParts[relativeFolderParts.length - 1];
-
-                    if (!targetLevel[lastFolder]) {
-                        const fullPath = commonPrefix.concat(relativeFolderParts).join('/');
-                        targetLevel[lastFolder] = {
-                            name: lastFolder,
-                            fullPath: fullPath,
-                            files: [],
-                            subfolders: {}
-                        };
-                    }
-
-                    targetLevel[lastFolder].files.push({
-                        name: fileName,
-                        fullPath: fileDetail.filePath,
-                        detail: fileDetail
-                    });
-                }
-            });
-
-            // Don't wrap in common prefix - just return the tree directly
-            // The common path is implicit and shouldn't be displayed as a folder
-            return tree;
-        }
+        const buildFolderTree = ${buildFolderTree.toString()};
 
         function renderFolderTree(tree, level = 0, searchId, workspaceRoot, color) {
             let html = '';
@@ -3915,7 +3814,6 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         // They reset when VSCode reopens
         const previousState = vscode.getState();
         if (previousState) {
-            if (previousState.workspaceRoot) workspaceRoot = previousState.workspaceRoot;
             if (previousState.isRegex !== undefined) {
                 isRegex = previousState.isRegex;
                 regexBtn.classList.toggle('active', isRegex);
