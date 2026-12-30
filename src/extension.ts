@@ -3,7 +3,7 @@ import * as cp from 'child_process';
 import * as path from 'path';
 
 // Import types and utilities from new module structure
-import { LineMatch, SearchHighlight } from './types';
+import { LineMatch, SearchDefinition, SearchHighlight } from './types';
 import { COLORS, openFileFromPath, byteOffsetToCharOffset } from './utils';
 import { createRegex, initSearchOperations, updateDecorations, updateAllDecorations, searchInFiles, updateFileSearchForDocument } from './search';
 import { createSearchDecorations } from './core';
@@ -14,7 +14,10 @@ import { RG_PATH } from './utils/constants';
 
 
 let searchHighlights: Map<string, SearchHighlight> = new Map();
-let nextHighlightId = 0;
+// Restored queries must not reuse the previous window's visited or expanded rows.
+let nextHighlightId = Date.now();
+let workspaceState: vscode.Memento;
+const openSearchesKey = 'openSearches';
 let webviewProvider: MultipleFindViewProvider;
 let previewDecorationType: vscode.TextEditorDecorationType | undefined;
 
@@ -50,7 +53,7 @@ async function verifyRipgrep(): Promise<boolean> {
 }
 
 export function activate(context: vscode.ExtensionContext) {
-    
+    workspaceState = context.workspaceState;
 
     // Verify ripgrep is available
     verifyRipgrep().then((isAvailable) => {
@@ -70,6 +73,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Create and register the webview view provider
     // Create dependencies object for the webview provider
     const webviewDependencies: WebviewProviderDependencies = {
+        workspaceState: context.workspaceState,
         searchHighlights,
         addSearchFromWebview,
         removeHighlight,
@@ -152,6 +156,10 @@ export function activate(context: vscode.ExtensionContext) {
             quickPickAccept();
         })
     );
+
+    restoreOpenSearches().catch(error => {
+        vscode.window.showErrorMessage(`Multi-Search: Could not restore open searches: ${error}`);
+    });
 }
 
 async function addSearchHighlight() {
@@ -1160,38 +1168,9 @@ async function addSearchFromWebview(searchTerm: string, isRegex: boolean, isCase
         }
     }
 
-    const highlightId = `highlight-${nextHighlightId++}`;
-    const color = savedColor || COLORS[searchHighlights.size % COLORS.length];
-
-    const decorationType = vscode.window.createTextEditorDecorationType({
-        backgroundColor: color + '40',
-        border: `1px solid ${color}`,
-        borderRadius: '2px',
-        overviewRulerColor: color,
-        overviewRulerLane: vscode.OverviewRulerLane.Center
-    });
-
-    // Get default display mode from settings for global searches
-    const defaultDisplayMode = filePath
-        ? vscode.workspace.getConfiguration('multiSearch').get<'tree' | 'flat'>('defaultDisplayMode', 'tree')
-        : undefined;
-
-    const highlight: SearchHighlight = {
-        id: highlightId,
-        searchTerm,
-        decorationType,
-        color,
-        isRegex,
-        isCaseSensitive,
-        isWholeWord,
-        filePath,
-        excludePath,
-        workspaceRoot,
-        displayMode: defaultDisplayMode,
-        isPaused: savedIsPaused || false
-    };
-
-    searchHighlights.set(highlightId, highlight);
+    const highlight = createHighlight({
+        searchTerm, isRegex, isCaseSensitive, isWholeWord, filePath, excludePath, workspaceRoot
+    }, savedColor, savedIsPaused);
 
     // If filePath is provided, search across files
     if (filePath) {
@@ -1206,7 +1185,7 @@ async function addSearchFromWebview(searchTerm: string, isRegex: boolean, isCase
             // Initialize currentMatchIndex
             if (cachedMatches.length > 0) {
                 highlight.currentMatchIndex = 1;
-                searchMatchIndices.set(highlightId, 0);
+                searchMatchIndices.set(highlight.id, 0);
             } else {
                 highlight.currentMatchIndex = 0;
             }
@@ -1235,8 +1214,63 @@ async function addSearchFromWebview(searchTerm: string, isRegex: boolean, isCase
         }
     }
 
-    // Auto-save searches if enabled
+    await saveOpenSearches();
     await autoSaveSearches();
+}
+
+function createHighlight(query: SearchDefinition, savedColor?: string, isPaused = false): SearchHighlight {
+    const color = savedColor || COLORS[searchHighlights.size % COLORS.length];
+    const highlight: SearchHighlight = {
+        ...query,
+        id: `highlight-${nextHighlightId++}`,
+        color,
+        isPaused,
+        decorationType: vscode.window.createTextEditorDecorationType({
+            backgroundColor: color + '40',
+            border: `1px solid ${color}`,
+            borderRadius: '2px',
+            overviewRulerColor: color,
+            overviewRulerLane: vscode.OverviewRulerLane.Center
+        }),
+        displayMode: query.filePath
+            ? vscode.workspace.getConfiguration('multiSearch').get<'tree' | 'flat'>('defaultDisplayMode', 'tree')
+            : undefined
+    };
+    searchHighlights.set(highlight.id, highlight);
+    return highlight;
+}
+
+async function saveOpenSearches() {
+    const queries: SearchDefinition[] = Array.from(searchHighlights.values(), search => ({
+        searchTerm: search.searchTerm,
+        isRegex: search.isRegex,
+        isCaseSensitive: search.isCaseSensitive,
+        isWholeWord: search.isWholeWord,
+        filePath: search.filePath,
+        excludePath: search.excludePath,
+        workspaceRoot: search.filePath ? search.workspaceRoot : undefined,
+        mergedTerms: search.mergedTerms
+    }));
+    try {
+        await workspaceState.update(openSearchesKey, queries.length ? queries : undefined);
+    } catch (error) {
+        vscode.window.showErrorMessage(`Multi-Search: Could not save open searches: ${error}`);
+    }
+}
+
+async function restoreOpenSearches() {
+    const queries = workspaceState.get<SearchDefinition[]>(openSearchesKey, []);
+    // Register the whole list before yielding, then run one workspace scan at a time.
+    const restored = queries.map(query => createHighlight(query));
+    for (const highlight of restored) {
+        if (!searchHighlights.has(highlight.id)) continue;
+        if (highlight.filePath) {
+            await searchInFiles(highlight, false);
+        }
+        if (searchHighlights.has(highlight.id)) {
+            await updateDecorations(highlight);
+        }
+    }
 }
 
 async function replaceAllMatches(highlightId: string, replaceText: string) {
@@ -1337,6 +1371,7 @@ async function updateSearchText(highlightId: string, newText: string) {
     // Update the decorations with the new search text
     await updateDecorations(highlight);
     await updateAllDecorations();
+    await saveOpenSearches();
 }
 
 async function updateFilePath(highlightId: string, newPath: string | undefined) {
@@ -1364,6 +1399,7 @@ async function updateFilePath(highlightId: string, newPath: string | undefined) 
     }
 
     await updateAllDecorations();
+    await saveOpenSearches();
 }
 
 async function updateExcludePath(highlightId: string, newPath: string | undefined) {
@@ -1381,6 +1417,7 @@ async function updateExcludePath(highlightId: string, newPath: string | undefine
     }
 
     await updateAllDecorations();
+    await saveOpenSearches();
 }
 
 async function resetAllFilters() {
@@ -1393,6 +1430,7 @@ async function resetAllFilters() {
     });
     await Promise.all(promises);
     await updateAllDecorations();
+    await saveOpenSearches();
 }
 
 async function toggleSearchFilter(highlightId: string, filterType: string) {
@@ -1419,6 +1457,7 @@ async function toggleSearchFilter(highlightId: string, filterType: string) {
     // Update the decorations with the new filter settings
     await updateDecorations(highlight);
     await updateAllDecorations();
+    await saveOpenSearches();
 }
 
 async function reorderSearch(fromId: string, toId: string) {
@@ -1442,6 +1481,7 @@ async function reorderSearch(fromId: string, toId: string) {
     searchArray.forEach(([id, highlight]) => {
         searchHighlights.set(id, highlight);
     });
+    await saveOpenSearches();
 }
 
 async function mergeSearches(fromId: string, toId: string) {
@@ -1484,7 +1524,7 @@ async function mergeSearches(fromId: string, toId: string) {
     // Update the webview to refresh the UI and show matches
     webviewProvider.updateWebview();
 
-    // Auto-save searches if enabled
+    await saveOpenSearches();
     await autoSaveSearches();
 
     vscode.window.showInformationMessage(`Searches merged: now searching for lines containing both terms`);
@@ -1502,6 +1542,7 @@ async function removeHighlight(highlightId: string) {
 
         highlight.decorationType.dispose();
         searchHighlights.delete(highlightId);
+        await saveOpenSearches();
         await updateAllDecorations();
 
         // Update webview immediately to reflect removal
@@ -1557,6 +1598,7 @@ async function clearAllHighlights() {
         highlight.decorationType.dispose();
     });
     searchHighlights.clear();
+    await saveOpenSearches();
     await updateAllDecorations();
 
     // Auto-save searches if enabled

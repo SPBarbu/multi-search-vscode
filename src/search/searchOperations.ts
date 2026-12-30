@@ -504,8 +504,9 @@ export async function updateAllDecorations(skipWebviewUpdate: boolean = false): 
  * Updates the highlight with file match details and displays progress.
  *
  * @param highlight - The search highlight configuration with filePath pattern
+ * @param showSummary - Whether to notify the user of the final match count
  */
-export async function searchInFiles(highlight: SearchHighlight): Promise<void> {
+export async function searchInFiles(highlight: SearchHighlight, showSummary = true): Promise<void> {
     if (!highlight.filePath) return;
 
     const workspaceFolders = vscode.workspace.workspaceFolders;
@@ -537,6 +538,7 @@ export async function searchInFiles(highlight: SearchHighlight): Promise<void> {
         if (!workspaceRoot) {
             workspaceRoot = workspaceFolders[0].uri.fsPath;
         }
+        highlight.workspaceRoot = workspaceRoot;
 
         // Parse multiple file path patterns (comma-separated)
         const filePathPatterns = highlight.filePath.split(',').map(p => p.trim()).filter(p => p);
@@ -850,6 +852,10 @@ export async function searchInFiles(highlight: SearchHighlight): Promise<void> {
 
                 // Code 0 = matches found, Code 1 = no matches, Code 2 = error
                 if (code === 0 || code === 1) {
+                    if (!showSummary) {
+                        resolve();
+                        return;
+                    }
                     // Calculate total matches by summing line counts (each line entry is a match)
                     // This matches the webview calculation: file.lines.length
                     const totalMatches = Array.from(fileMatchMap.values()).reduce((sum, fileData) => sum + fileData.lines.length, 0);

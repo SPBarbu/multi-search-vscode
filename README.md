@@ -11,7 +11,7 @@ A powerful VSCode extension that allows you to **search and highlight multiple t
 - **Multiple Searches** - Each search term gets a unique color for easy visual distinction.
 - **Visited Match Tracking** - Matches you've clicked on are automatically marked as grayed out to help you track which results you've already reviewed.
 - **Pause Searches** - Temporarily disable highlighting for any search without removing it. Useful when you have many active searches and want to focus on specific ones.
-- **Persistent Search History** - Save your searches and reload them across sessions. Perfect for recurring search patterns or working on long-term projects.
+- **Reopen Searches** - Multi-Search remembers open queries per workspace and reruns them when you reopen VS Code.
 - **Live Match Previews in Panel** - See all matches with syntax-highlighted code snippets in a dedicated panel.
 - **Highly Customizable** - Multiple settings let you tailor the experience to your preferences:
     - Override Ctrl+F behavior
@@ -67,7 +67,7 @@ Build once on the host with Node.js 22 and npm:
 
 ```bash
 npm ci --ignore-scripts
-npm run package -- 1.0.2 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
+npm run package -- 1.0.6 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
 ```
 
 Copy the VSIX into the container or use a bind-mounted directory. In a VS Code
@@ -104,6 +104,25 @@ The Multi-Search panel appears in the Activity Bar (left sidebar) with a colorfu
 - File paths for global searches
 - Match previews with syntax highlighting
 
+Completed searches are remembered automatically in VS Code's workspace storage.
+Reopening the workspace runs them again in panel order with the same text, scope,
+include/exclude paths, matching options and merged terms. Current-file searches
+follow the active editor. Results, visited marks, colors and pause states are not
+part of the saved queries. Removing a search or using **Reset** removes it from
+the next session. This works independently of the optional JSON auto-save setting.
+
+**Refresh** (the circular arrow immediately left of **Change Color**) marks all
+results in that search as unseen. It does not rerun the search, collapse folders,
+or change the visited marks in other searches.
+
+The footer buttons apply to the entire search list:
+
+- **Reset** stops running searches and clears the list and editor highlights.
+  With auto-save enabled, this also saves the empty list.
+- **Load** replaces the current searches with those from a JSON file.
+- **Save** writes the search terms, matching options, include paths, colors and
+  pause states to JSON. It does not save exclude paths, results or visited marks.
+
 ### Search Options
 
 Each search supports:
@@ -117,6 +136,12 @@ Click these buttons in the search input to toggle options.
 ### File Filters
 
 For global searches, you can filter which files to search:
+
+Use the arrow beside either field to recall its five most recent unique filters,
+including when editing an existing search. Each comma-separated expression is
+one entry. Submitting a search or applying an edit moves that filter to the top.
+VS Code saves both histories separately for each workspace, so they survive
+window reloads and restarts. The history does not override the default include path.
 
 **Files to Include:**
 - Single pattern: `src/**/*.ts`

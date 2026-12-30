@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { escapeHtml } from '../search/searchUtils';
 import { SearchHighlight } from '../types';
+import { FilterHistory } from './filterHistory';
 import { buildFolderTree } from './folderTree';
 
 /**
@@ -8,6 +9,7 @@ import { buildFolderTree } from './folderTree';
  * This enables dependency injection and makes the class testable.
  */
 export interface WebviewProviderDependencies {
+    workspaceState: vscode.Memento;
     searchHighlights: Map<string, SearchHighlight>;
     addSearchFromWebview: (searchTerm: string, isRegex: boolean, isCaseSensitive: boolean, isWholeWord: boolean, filePath?: string, excludePath?: string, workspaceRoot?: string, cachedMatches?: any[]) => Promise<void>;
     removeHighlight: (highlightId: string) => Promise<void>;
@@ -40,6 +42,7 @@ export interface WebviewProviderDependencies {
  */
 export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
     private _view?: vscode.WebviewView;
+    private readonly _filterHistory: FilterHistory;
     private _knownSearchIds: Set<string> = new Set();
     private _pendingAutoExpand: Set<string> = new Set(); // Searches waiting to auto-expand when finished
     private _pendingFilePath?: { filePath: string; workspaceRoot?: string; expandFilters?: boolean }; // Pending setFilePath call
@@ -47,7 +50,9 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
     constructor(
         private readonly _extensionUri: vscode.Uri,
         private readonly deps: WebviewProviderDependencies
-    ) {}
+    ) {
+        this._filterHistory = new FilterHistory(deps.workspaceState);
+    }
 
     public resolveWebviewView(
         webviewView: vscode.WebviewView,
@@ -67,6 +72,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         webviewView.webview.onDidReceiveMessage(async data => {
             switch (data.command) {
                 case 'addSearch':
+                    this.rememberFilters({ include: data.filePath, exclude: data.excludePath });
                     await this.deps.addSearchFromWebview(data.pattern, data.isRegex, data.isCaseSensitive, data.isWholeWord, data.filePath, data.excludePath, data.workspaceRoot);
                     this.updateWebview();
                     break;
@@ -105,10 +111,12 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                     this.updateWebview();
                     break;
                 case 'updateFilePath':
+                    this.rememberFilters({ include: data.newPath });
                     await this.deps.updateFilePath(data.id, data.newPath);
                     this.updateWebview();
                     break;
                 case 'updateExcludePath':
+                    this.rememberFilters({ exclude: data.newPath });
                     await this.deps.updateExcludePath(data.id, data.newPath);
                     this.updateWebview();
                     break;
@@ -150,6 +158,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                     this.updateWebview();
                     break;
                 case 'requestUpdate':
+                    this.sendFilterHistory();
                     this.updateWebview();
                     break;
                 case 'changeColor':
@@ -173,6 +182,17 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 );
             }
         }, 100);
+    }
+
+    private rememberFilters(filters: { include?: string; exclude?: string }) {
+        this._filterHistory.remember(filters).catch(error => {
+            vscode.window.showErrorMessage(`Multi-Search: Could not save filter history: ${error}`);
+        });
+        this.sendFilterHistory();
+    }
+
+    private sendFilterHistory() {
+        this._view?.webview.postMessage({ command: 'filterHistory', history: this._filterHistory.entries });
     }
 
     public updateWebview() {
@@ -387,6 +407,33 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         }
         input[type="text"] {
             height: 18px;
+        }
+        .filter-history {
+            width: 20px;
+            height: 18px;
+            padding: 0;
+            border: none;
+            cursor: pointer;
+            color: var(--vscode-input-foreground);
+            background: transparent;
+        }
+        .filter-history:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+        .filter-history option {
+            background: var(--vscode-dropdown-background);
+            color: var(--vscode-dropdown-foreground);
+        }
+        .file-path-display {
+            font-size: 10px;
+            opacity: 0.6;
+            margin: 2px -4px 0;
+            cursor: pointer;
+            padding: 4px;
+        }
+        .file-path-display.add-path {
+            opacity: 0.4;
         }
         textarea {
             resize: vertical;
@@ -1257,6 +1304,33 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
             saveState();
         });
 
+        let filterHistory = { include: [], exclude: [] };
+
+        function populateFilterHistory(select) {
+            const values = filterHistory[select.dataset.kind];
+            select.replaceChildren(...values.map(value => new Option(value, value)));
+            select.selectedIndex = -1;
+            select.disabled = values.length === 0;
+        }
+
+        function attachFilterHistory(input, kind) {
+            const select = document.createElement('select');
+            select.className = 'filter-history';
+            select.dataset.kind = kind;
+            select.title = 'Recent paths to ' + kind;
+            select.setAttribute('aria-label', select.title);
+            populateFilterHistory(select);
+            select.addEventListener('change', () => {
+                input.value = select.value;
+                select.selectedIndex = -1;
+                input.focus();
+                input.dispatchEvent(new Event('input'));
+            });
+            input.after(select);
+        }
+
+        attachFilterHistory(pathInput, 'include');
+        attachFilterHistory(excludePathInput, 'exclude');
         pathInput.addEventListener('input', saveState);
         excludePathInput.addEventListener('input', saveState);
 
@@ -1367,6 +1441,13 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         }
 
         resetSearchesBtn.addEventListener('click', resetSearches);
+
+        function refreshVisited(button) {
+            button.closest('.search-item').querySelectorAll('.line-match.visited').forEach(line => {
+                line.classList.remove('visited');
+            });
+            saveState();
+        }
 
         function saveSearches() {
             vscode.postMessage({
@@ -2267,9 +2348,13 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
             });
         }
 
-        // Delegated event listener for search pattern clicks
+        // Delegated event listener for search pattern and file filter clicks
         searchList.addEventListener('click', (e) => {
             const target = e.target;
+            if (target.classList.contains('file-path-display')) {
+                editFilterPath(target);
+                return;
+            }
             if (target.classList.contains('search-pattern')) {
                 const searchId = target.getAttribute('data-search-id');
                 const currentText = target.textContent;
@@ -2279,23 +2364,22 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
             }
         });
 
-        function editFilePath(id, currentPath, e) {
-            e.stopPropagation();
-            const searchItem = e.target.closest('.search-item-content');
-            const filePathDiv = searchItem.querySelector('.file-path-display');
-
-            // Save original HTML to restore it later
-            const originalHTML = filePathDiv.outerHTML;
-            const parentElement = filePathDiv.parentElement;
-
+        function editFilterPath(display) {
+            const id = display.closest('.search-item').dataset.searchId;
+            const kind = display.classList.contains('exclude-path') ? 'exclude' : 'include';
+            const currentPath = display.dataset.path;
+            const editor = document.createElement('div');
+            editor.className = 'input-box';
             const input = document.createElement('input');
             input.type = 'text';
-            input.className = 'file-path-input';
+            input.className = kind === 'include' ? 'file-path-input' : 'exclude-path-input';
             input.value = currentPath;
-            input.placeholder = 'e.g., src/**/*.ts';
+            input.placeholder = kind === 'include' ? 'e.g., src/**/*.ts' : 'e.g., **/*.test.ts, **/dist/**';
             input.style.cssText = 'font-size: 10px; width: 100%; margin-top: 2px; padding: 2px 4px;';
 
-            filePathDiv.replaceWith(input);
+            editor.append(input);
+            attachFilterHistory(input, kind);
+            display.replaceWith(editor);
             input.focus();
             input.select();
 
@@ -2305,101 +2389,24 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 if (isFinished) return;
                 isFinished = true;
 
-                if (cancel) {
-                    // Restore original HTML immediately
-                    const tempDiv = document.createElement('div');
-                    tempDiv.innerHTML = originalHTML;
-                    input.replaceWith(tempDiv.firstChild);
-                    return;
-                }
-
+                editor.replaceWith(display);
                 const newPath = input.value.trim();
-
-                // Create a temporary placeholder with the new value (will be replaced by updateWebview)
-                const placeholder = document.createElement('div');
-                placeholder.className = 'file-path-display';
-                placeholder.style.cssText = 'font-size: 10px; opacity: 0.6; margin-top: 2px; cursor: pointer; padding: 4px; margin-left: -4px; margin-right: -4px;';
-                placeholder.textContent = newPath ? '▶ ' + newPath : '▶ Paths to include';
-                placeholder.onclick = (e) => editFilePath(id, newPath, e);
-                input.replaceWith(placeholder);
-
-                // Then send update if path changed
-                if (newPath !== currentPath) {
+                if (!cancel && newPath !== currentPath) {
+                    display.dataset.path = newPath;
+                    display.textContent = '▶ ' + (newPath || 'Paths to ' + kind);
+                    display.classList.toggle('add-path', !newPath);
+                    display.title = (newPath ? 'Click to edit' : 'Add') + ' paths to ' + kind;
                     vscode.postMessage({
-                        command: 'updateFilePath',
+                        command: kind === 'include' ? 'updateFilePath' : 'updateExcludePath',
                         id: id,
                         newPath: newPath || undefined
                     });
                 }
             }
 
-            input.addEventListener('blur', () => finishEdit(false));
-            input.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    finishEdit(false);
-                } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    finishEdit(true);
-                }
+            editor.addEventListener('focusout', (e) => {
+                if (!editor.contains(e.relatedTarget)) finishEdit();
             });
-        }
-
-        function editExcludePath(id, currentPath, e) {
-            e.stopPropagation();
-            const searchItem = e.target.closest('.search-item-content');
-            const excludePathDiv = searchItem.querySelector('.file-path-display.exclude-path');
-
-            // Save original HTML to restore it later
-            const originalHTML = excludePathDiv.outerHTML;
-            const parentElement = excludePathDiv.parentElement;
-
-            const input = document.createElement('input');
-            input.type = 'text';
-            input.className = 'exclude-path-input';
-            input.value = currentPath;
-            input.placeholder = 'e.g., **/*.test.ts, **/dist/**';
-            input.style.cssText = 'font-size: 10px; width: 100%; margin-top: 2px; padding: 2px 4px;';
-
-            excludePathDiv.replaceWith(input);
-            input.focus();
-            input.select();
-
-            let isFinished = false;
-
-            function finishEdit(cancel = false) {
-                if (isFinished) return;
-                isFinished = true;
-
-                if (cancel) {
-                    // Restore original HTML immediately
-                    const tempDiv = document.createElement('div');
-                    tempDiv.innerHTML = originalHTML;
-                    input.replaceWith(tempDiv.firstChild);
-                    return;
-                }
-
-                const newPath = input.value.trim();
-
-                // Create a temporary placeholder with the new value (will be replaced by updateWebview)
-                const placeholder = document.createElement('div');
-                placeholder.className = 'file-path-display exclude-path';
-                placeholder.style.cssText = 'font-size: 10px; opacity: 0.6; margin-top: 2px; cursor: pointer; padding: 4px; margin-left: -4px; margin-right: -4px;';
-                placeholder.textContent = newPath ? '▶ ' + newPath : '▶ Paths to exclude';
-                placeholder.onclick = (e) => editExcludePath(id, newPath, e);
-                input.replaceWith(placeholder);
-
-                // Then send update if path changed
-                if (newPath !== currentPath) {
-                    vscode.postMessage({
-                        command: 'updateExcludePath',
-                        id: id,
-                        newPath: newPath || undefined
-                    });
-                }
-            }
-
-            input.addEventListener('blur', () => finishEdit(false));
             input.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter') {
                     e.preventDefault();
@@ -3413,25 +3420,11 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 searchList.innerHTML = '';
             } else {
                 searchList.innerHTML = searches.map((search) => {
-                    const filePathInfo = search.filePath
-                        ? \`<div class="file-path-display"
-                                onclick="editFilePath('\${search.id}', '\${escapeHtml(search.filePath).replace(/'/g, "&apos;")}', event)"
-                                title="Click to edit paths to include"
-                                style="font-size: 10px; opacity: 0.6; margin-top: 2px; cursor: pointer; padding: 4px; margin-left: -4px; margin-right: -4px;">▶ \${escapeHtml(search.filePath)}</div>\`
-                        : \`<div class="file-path-display add-path"
-                                onclick="editFilePath('\${search.id}', '', event)"
-                                title="Add paths to include"
-                                style="font-size: 10px; opacity: 0.4; margin-top: 2px; cursor: pointer; padding: 4px; margin-left: -4px; margin-right: -4px;">▶ Paths to include</div>\`;
-
-                    const excludePathInfo = search.excludePath
-                        ? \`<div class="file-path-display exclude-path"
-                                onclick="editExcludePath('\${search.id}', '\${escapeHtml(search.excludePath).replace(/'/g, "&apos;")}', event)"
-                                title="Click to edit paths to exclude"
-                                style="font-size: 10px; opacity: 0.6; margin-top: 2px; cursor: pointer; padding: 4px; margin-left: -4px; margin-right: -4px;">▶ \${escapeHtml(search.excludePath)}</div>\`
-                        : \`<div class="file-path-display exclude-path add-path"
-                                onclick="editExcludePath('\${search.id}', '', event)"
-                                title="Add paths to exclude"
-                                style="font-size: 10px; opacity: 0.4; margin-top: 2px; cursor: pointer; padding: 4px; margin-left: -4px; margin-right: -4px;">▶ Paths to exclude</div>\`;
+                    function filterPathInfo(kind, value) {
+                        const path = escapeHtml(value || '').replace(/"/g, '&quot;');
+                        return \`<div class="file-path-display\${kind === 'exclude' ? ' exclude-path' : ''}\${path ? '' : ' add-path'}"
+                                data-path="\${path}" title="\${path ? 'Click to edit' : 'Add'} paths to \${kind}">▶ \${path || 'Paths to ' + kind}</div>\`;
+                    }
 
                     // Generate file matches (tree or flat view based on displayMode)
                     let fileMatchesHTML = '';
@@ -3511,8 +3504,8 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                                     <div class="search-pattern"
                                          data-search-id="\${search.id}"
                                          title="Click to edit">\${escapeHtml(search.searchTerm)}</div>
-                                    \${filePathInfo}
-                                    \${excludePathInfo}
+                                    \${filterPathInfo('include', search.filePath)}
+                                    \${filterPathInfo('exclude', search.excludePath)}
                                     <div class="search-info">
                                         <div class="search-filters">
                                             <span class="filter-icon \${search.isCaseSensitive ? 'active' : ''}"
@@ -3547,6 +3540,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                                 </div>
                                 <div style="display: flex; flex-direction: column; gap: 0px; align-items: flex-end;">
                                     <div style="display: flex; gap: 0px;">
+                                        <button class="action-btn refresh-btn" onclick="refreshVisited(this)" title="Refresh: mark all results in this search as unseen" aria-label="Refresh: mark all results in this search as unseen"><span class="codicon codicon-refresh"></span></button>
                                         <button class="action-btn color-btn" id="color-btn-\${search.id}" onclick="openColorPicker('\${search.id}')" title="Change Color" style="background-color: \${search.color}; border: 1px solid \${search.color};">◉</button>
                                         <button class="action-btn pause-btn" id="pause-btn-\${search.id}" onclick="togglePause('\${search.id}')" title="\${search.isPaused ? 'Resume highlighting' : 'Pause highlighting'}">\${search.isPaused ? '<span class="play-icon">▶</span>' : '<span class="pause-icon">❚❚</span>'}</button>
                                         <button class="action-btn remove-btn" onclick="removeSearch('\${search.id}')" title="Remove">×</button>
@@ -3813,6 +3807,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         // Note: searchInput, pathInput, and excludePathInput are intentionally NOT restored
         // They reset when VSCode reopens
         const previousState = vscode.getState();
+        let initialVisited = previousState?.expandedState?.visitedBySearch;
         if (previousState) {
             if (previousState.isRegex !== undefined) {
                 isRegex = previousState.isRegex;
@@ -3857,7 +3852,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 expandAllIcons: [],
                 fileMatchesLists: [],
                 currentFileLists: [],
-                visitedLines: []
+                visitedBySearch: Object.create(null)
             };
 
             // Save expanded file-matches-list (main search results)
@@ -3892,17 +3887,27 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 }
             });
 
-            // Save visited lines
+            // Different searches can match the same file and line.
             document.querySelectorAll('.line-match.visited').forEach(line => {
-                // Create a unique identifier for each visited line
-                // We can use the onclick attribute to identify the line
-                const onclickAttr = line.getAttribute('onclick');
-                if (onclickAttr) {
-                    state.visitedLines.push(onclickAttr);
-                }
+                const id = line.closest('.search-item').dataset.searchId;
+                const visited = state.visitedBySearch[id] ??= [];
+                visited.push(line.getAttribute('onclick'));
             });
 
             return state;
+        }
+
+        function restoreVisitedLines(visitedBySearch) {
+            searchList.querySelectorAll('.search-item').forEach(item => {
+                const lines = visitedBySearch[item.dataset.searchId];
+                if (!lines) return;
+                const visited = new Set(lines);
+                item.querySelectorAll('.line-match').forEach(line => {
+                    if (visited.has(line.getAttribute('onclick'))) {
+                        line.classList.add('visited');
+                    }
+                });
+            });
         }
 
         function restoreExpandedState(state) {
@@ -3993,22 +3998,15 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                 });
             }
 
-            // Restore visited lines
-            if (state.visitedLines) {
-                state.visitedLines.forEach(onclickAttr => {
-                    // Find the line-match element with this onclick attribute
-                    const lineMatch = document.querySelector('.line-match[onclick="' + onclickAttr.replace(/"/g, '\\"') + '"]');
-                    if (lineMatch) {
-                        lineMatch.classList.add('visited');
-                    }
-                });
-            }
         }
 
         // Listen for messages from the extension
         window.addEventListener('message', event => {
             const message = event.data;
-            if (message.command === 'updateSearches') {
+            if (message.command === 'filterHistory') {
+                filterHistory = message.history;
+                document.querySelectorAll('.filter-history').forEach(populateFilterHistory);
+            } else if (message.command === 'updateSearches') {
                 // Update settings from message
                 if (message.markVisitedMatches !== undefined) {
                     markVisitedMatches = message.markVisitedMatches;
@@ -4020,6 +4018,9 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
 
                 // Update the list (returns array of search IDs that transitioned from global to local)
                 const globalToLocalTransitions = updateSearchList(message.searches);
+                // Restore synchronously so a pending layout callback can't undo Refresh.
+                restoreVisitedLines(initialVisited ?? expandedState.visitedBySearch);
+                initialVisited = undefined;
 
                 // Restore expand/collapse state after a short delay
                 setTimeout(() => {
@@ -4296,7 +4297,6 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         window.clearAll = clearAll;
         window.toggleFilter = toggleFilter;
         window.editSearchText = editSearchText;
-        window.editFilePath = editFilePath;
         window.toggleReplace = toggleReplace;
         window.replaceAll = replaceAll;
         window.toggleFileList = toggleFileList;
