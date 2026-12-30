@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as cp from 'child_process';
 
 export interface LineMatch {
+    isFileName?: boolean;
     line: number;
     column: number;
     lineText: string;

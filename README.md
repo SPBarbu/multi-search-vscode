@@ -19,6 +19,7 @@ A powerful VSCode extension that allows you to **search and highlight multiple t
     - Mark visited matches
 - **Merging searches** - Combine related search terms by dragging one onto another. No need to manually edit regex patterns.
 - **Per-Search File Filters** - Each search can have its own include/exclude patterns.
+- **Filename Matches** - Workspace and filtered searches also return files whose names match, even when their contents do not. Filename-only results are labeled **File name** and open the file at the start. Matching options and file filters still apply; folders alone do not count as filename matches.
 - **Per-Search Result Display** - Each search can have its own view: flat or tree view.
 
 ### Already in VSCode Search
@@ -67,7 +68,7 @@ Build once on the host with Node.js 22 and npm:
 
 ```bash
 npm ci --ignore-scripts
-npm run package -- 1.0.7 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
+npm run package -- 1.0.8 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
 ```
 
 Copy the VSIX into the container or use a bind-mounted directory. In a VS Code

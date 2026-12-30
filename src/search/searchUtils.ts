@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { SearchHighlight } from '../types';
+import { LineMatch, SearchDefinition, SearchHighlight } from '../types';
+import { buildRegexWithEscapeSequences, hasEscapeSequences } from '../utils/escapeSequences';
 
 /**
  * Creates a RegExp from a SearchHighlight configuration.
@@ -18,7 +19,7 @@ import { SearchHighlight } from '../types';
  * // Returns: /\btest\b/gi
  * ```
  */
-export function createRegex(highlight: SearchHighlight): RegExp {
+export function createRegex(highlight: SearchDefinition): RegExp {
     if (highlight.isRegex) {
         const flags = highlight.isCaseSensitive ? 'g' : 'gi';
         return new RegExp(highlight.searchTerm, flags);
@@ -30,6 +31,30 @@ export function createRegex(highlight: SearchHighlight): RegExp {
         const flags = highlight.isCaseSensitive ? 'g' : 'gi';
         return new RegExp(escapedPattern, flags);
     }
+}
+
+export function createFileNameMatch(filePath: string, search: SearchDefinition): LineMatch | undefined {
+    if (!search.searchTerm) return undefined;
+    const fileName = path.basename(filePath);
+    const regex = !search.isRegex && hasEscapeSequences(search.searchTerm)
+        ? buildRegexWithEscapeSequences(search.searchTerm, search.isCaseSensitive, search.isWholeWord)
+        : createRegex(search);
+    const filenameRegex = search.isRegex && search.isWholeWord
+        ? new RegExp(`\\b(?:${regex.source})\\b`, regex.flags)
+        : regex;
+    const match = filenameRegex.exec(fileName);
+    if (!match || match[0].length === 0) return undefined;
+    if (search.mergedTerms?.some(term => !createRegex({ ...search, searchTerm: term }).test(fileName))) {
+        return undefined;
+    }
+    return {
+        isFileName: true,
+        line: 1,
+        column: 0,
+        lineText: fileName,
+        matchStart: match.index,
+        matchEnd: match.index + match[0].length
+    };
 }
 
 /**

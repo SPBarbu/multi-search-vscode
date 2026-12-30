@@ -4,7 +4,7 @@ import * as path from 'path';
 import { LineMatch, SearchHighlight } from '../types';
 import { RG_PATH, byteOffsetToCharOffset, buildRegexWithEscapeSequences, buildRegexPatternWithEscapeSequences, hasEscapeSequences } from '../utils';
 import { updateFileMatchesFromMap } from '../core';
-import { shouldExcludeFile } from './searchUtils';
+import { createFileNameMatch, shouldExcludeFile } from './searchUtils';
 
 
 /**
@@ -665,6 +665,7 @@ export async function searchInFiles(highlight: SearchHighlight, showSummary = tr
             args.push('--fixed-strings', '-e', searchTerm);
         }
 
+        const fileArgsStart = args.length;
         // Add file path or glob patterns
         if (isSpecificFile) {
             // For specific files, don't use globs, just pass the file directly
@@ -711,6 +712,50 @@ export async function searchInFiles(highlight: SearchHighlight, showSummary = tr
         // This is crucial for glob patterns to work correctly
         // Normalize workspace root for macOS compatibility
         const normalizedCwd = path.normalize(workspaceRoot);
+        const fileMatchMap = new Map<string, { count: number; lines: LineMatch[] }>();
+        const filenameProcess = cp.spawn(RG_PATH, [
+            '--files', '--null', '--no-ignore', ...args.slice(fileArgsStart)
+        ], { cwd: normalizedCwd, env: { ...process.env } });
+        highlight.searchProcess = filenameProcess;
+        let filenameBuffer = '';
+        let filenameErrors = '';
+        filenameProcess.stderr.on('data', (data: Buffer) => {
+            filenameErrors += data.toString();
+        });
+        filenameProcess.stdout.on('data', (data: Buffer) => {
+            filenameBuffer += data.toString();
+        });
+        const filenamesComplete = await new Promise<boolean>((resolve, reject) => {
+            filenameProcess.on('error', reject);
+            filenameProcess.on('close', (code, signal) => {
+                if (signal || highlight.searchProcess !== filenameProcess) {
+                    resolve(false);
+                } else if (code === 0 || code === 1) {
+                    resolve(true);
+                } else {
+                    reject(new Error(`Filename search failed (${code}): ${filenameErrors}`));
+                }
+            });
+        });
+        if (!filenamesComplete) {
+            if (highlight.searchProcess === filenameProcess) {
+                highlight.searchProcess = undefined;
+                highlight.isSearching = false;
+                deps.webviewProvider.updateWebview();
+            }
+            return;
+        }
+        for (const filename of filenameBuffer.split('\0')) {
+            if (!filename) continue;
+            const relativePath = path.isAbsolute(filename)
+                ? path.relative(workspaceRoot, filename)
+                : filename.replace(/^\.[\\/]/, '');
+            if (isSpecificFile && shouldExcludeFile(vscode.Uri.file(path.resolve(workspaceRoot, relativePath)), highlight.excludePath)) {
+                continue;
+            }
+            const match = createFileNameMatch(relativePath, highlight);
+            if (match) fileMatchMap.set(relativePath, { count: 1, lines: [match] });
+        }
         const rgProcess = cp.spawn(RG_PATH, args, {
             cwd: normalizedCwd,
             // Ensure the process has access to the system PATH on macOS
@@ -722,7 +767,6 @@ export async function searchInFiles(highlight: SearchHighlight, showSummary = tr
 
         let stdoutBuffer = '';
         let stderrBuffer = '';
-        let fileMatchMap = new Map<string, { count: number; lines: LineMatch[] }>();
         let matchesFound = 0;
         const updateInterval = 2000; // Update UI every N matches (high to avoid performance impact)
         let lastUpdateTime = Date.now();
@@ -806,6 +850,10 @@ export async function searchInFiles(highlight: SearchHighlight, showSummary = tr
                             }
 
                             const fileMatch = fileMatchMap.get(filePath)!;
+                            if (fileMatch.lines[0]?.isFileName) {
+                                fileMatch.count = 0;
+                                fileMatch.lines = [];
+                            }
                             fileMatch.count++;
                             fileMatch.lines.push({
                                 line: lineNum,
@@ -918,12 +966,14 @@ export async function searchInFiles(highlight: SearchHighlight, showSummary = tr
  */
 export async function updateFileSearchForDocument(document: vscode.TextDocument, highlight: SearchHighlight): Promise<void> {
     const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
-    if (!workspaceFolder) return;
+    const workspaceRoot = highlight.workspaceRoot || workspaceFolder?.uri.fsPath;
+    if (!workspaceRoot) return;
 
     // Normalize paths for cross-platform compatibility
     const filePath = path.normalize(document.uri.fsPath);
-    const normalizedWorkspacePath = path.normalize(workspaceFolder.uri.fsPath);
+    const normalizedWorkspacePath = path.normalize(workspaceRoot);
     const relativePath = path.relative(normalizedWorkspacePath, filePath);
+    if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) return;
 
     // Build ripgrep arguments for single file - optimized for performance
     const args: string[] = [
@@ -1042,9 +1092,16 @@ export async function updateFileSearchForDocument(document: vscode.TextDocument,
 
     // Wait for process to complete
     await new Promise<void>((resolve) => {
-        rgProcess.on('close', () => {
+        rgProcess.on('close', (code) => {
             const docUri = document.uri.toString();
 
+            if ((code === 0 || code === 1) && count === 0 && !shouldExcludeFile(document.uri, highlight.excludePath)) {
+                const filenameMatch = createFileNameMatch(relativePath, highlight);
+                if (filenameMatch) {
+                    lineMatches.push(filenameMatch);
+                    count = 1;
+                }
+            }
             if (count > 0) {
                 // Update or add the file match
                 highlight.fileMatches?.set(docUri, count);

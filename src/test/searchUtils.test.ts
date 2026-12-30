@@ -1,8 +1,43 @@
 import * as assert from 'assert';
-import { escapeHtml, createRegex } from '../search/searchUtils';
-import { SearchHighlight } from '../types';
+import { escapeHtml, createRegex, createFileNameMatch } from '../search/searchUtils';
+import { SearchDefinition, SearchHighlight } from '../types';
 
 suite('Search Utils Test Suite', () => {
+
+    suite('filename matching', () => {
+        const search: SearchDefinition = {
+            searchTerm: 'target',
+            isRegex: false,
+            isCaseSensitive: false,
+            isWholeWord: false
+        };
+
+        test('matches only the basename and returns an opening position and preview', () => {
+            assert.deepStrictEqual(createFileNameMatch('src/MyTarget.ts', search), {
+                isFileName: true, line: 1, column: 0, lineText: 'MyTarget.ts',
+                matchStart: 2, matchEnd: 8
+            });
+            assert.strictEqual(createFileNameMatch('target/unrelated.ts', search), undefined);
+        });
+
+        test('respects literal, case-sensitive, whole-word and regex options', () => {
+            assert.strictEqual(createFileNameMatch('Target.ts', { ...search, isCaseSensitive: true }), undefined);
+            assert.strictEqual(createFileNameMatch('targets.ts', { ...search, isWholeWord: true }), undefined);
+            assert.ok(createFileNameMatch('target.ts', { ...search, isWholeWord: true }));
+            assert.ok(createFileNameMatch('target12.ts', { ...search, searchTerm: 'target\\d+', isRegex: true }));
+            assert.strictEqual(createFileNameMatch('targets.ts', { ...search, isRegex: true, isWholeWord: true }), undefined);
+            assert.strictEqual(createFileNameMatch('axb.ts', { ...search, searchTerm: 'a.b' }), undefined);
+            assert.ok(createFileNameMatch('a.b.ts', { ...search, searchTerm: 'a.b' }));
+        });
+
+        test('requires all merged terms and ignores empty searches and zero-width matches', () => {
+            const merged = { ...search, searchTerm: 'target|other', isRegex: true, mergedTerms: ['target', 'other'] };
+            assert.strictEqual(createFileNameMatch('target.ts', merged), undefined);
+            assert.ok(createFileNameMatch('target-other.ts', merged));
+            assert.strictEqual(createFileNameMatch('target.ts', { ...search, searchTerm: '' }), undefined);
+            assert.strictEqual(createFileNameMatch('target.ts', { ...search, searchTerm: '^', isRegex: true }), undefined);
+        });
+    });
 
     suite('escapeHtml', () => {
         test('should escape HTML special characters', () => {

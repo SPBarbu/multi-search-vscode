@@ -2524,6 +2524,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                         if (!groupedMatches.has(lineMatch.line)) {
                             groupedMatches.set(lineMatch.line, {
                                 line: lineMatch.line,
+                                isFileName: lineMatch.isFileName,
                                 lineText: lineMatch.lineText,
                                 matches: []
                             });
@@ -2549,7 +2550,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                                  onmouseout="handleLineOut(event)"
                                  style="cursor: pointer; margin-left: \${(fileLevel + 1) * 8}px;"
                                  title="Click to open, Ctrl+Hover for preview">
-                                <span class="line-number">\${group.line}:</span>
+                                <span class="line-number">\${group.isFileName ? 'File name:' : group.line + ':'}</span>
                                 <span class="line-text">\${createMultiMatchPreview(group.lineText, group.matches)}</span>
                             </div>
                         \`;
@@ -2602,6 +2603,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                     if (!groupedMatches.has(lineMatch.line)) {
                         groupedMatches.set(lineMatch.line, {
                             line: lineMatch.line,
+                            isFileName: lineMatch.isFileName,
                             lineText: lineMatch.lineText,
                             matches: []
                         });
@@ -2627,7 +2629,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                              onmouseout="handleLineOut(event)"
                              style="cursor: pointer; margin-left: 16px;"
                              title="Click to open, Ctrl+Hover for preview">
-                            <span class="line-number">\${group.line}:</span>
+                            <span class="line-number">\${group.isFileName ? 'File name:' : group.line + ':'}</span>
                             <span class="line-text">\${createMultiMatchPreview(group.lineText, group.matches)}</span>
                         </div>
                     \`;
