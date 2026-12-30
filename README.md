@@ -28,7 +28,7 @@ A powerful VSCode extension that allows you to **search and highlight multiple t
 - **Quick Navigation** - Jump between matches with keyboard shortcuts.
 - **Fast Performance** - Powered by ripgrep for lightning-fast file searches.
 - **Flexible Result Display** - View global search results in two modes:
-    - **Tree View** (default) - Combines folders into one expandable path until a folder contains a matching file or branches into multiple result folders. For example, `native/debug/eve/src` can expand directly to show `services.md`.
+    - **Tree View** (default) - Combines consecutive folders into one path. If only one file matches in a branch, its path (for example, `eve/scripts/tagMediaFiles.py`) expands directly to the matching lines. Folders with multiple matching files remain expandable.
     - **Flat View** - Shows results as a simple path list
 
 ## Installation
@@ -67,7 +67,7 @@ Build once on the host with Node.js 22 and npm:
 
 ```bash
 npm ci --ignore-scripts
-npm run package -- 1.0.6 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
+npm run package -- 1.0.7 --no-update-package-json --no-git-tag-version --out multi-search-compact.vsix
 ```
 
 Copy the VSIX into the container or use a bind-mounted directory. In a VS Code

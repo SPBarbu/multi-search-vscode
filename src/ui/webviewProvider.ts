@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { escapeHtml } from '../search/searchUtils';
 import { SearchHighlight } from '../types';
 import { FilterHistory } from './filterHistory';
-import { buildFolderTree } from './folderTree';
+import { buildFolderTree, compactFile } from './folderTree';
 
 /**
  * Interface for the dependencies that MultipleFindViewProvider needs.
@@ -913,6 +913,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         .file-name {
             color: var(--vscode-foreground);
             font-weight: bold;
+            overflow-wrap: anywhere;
         }
         .file-lines {
             margin-left: 0;
@@ -2419,6 +2420,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
         }
 
         const buildFolderTree = ${buildFolderTree.toString()};
+        const compactFile = ${compactFile.toString()};
 
         function renderFolderTree(tree, level = 0, searchId, workspaceRoot, color) {
             let html = '';
@@ -2455,6 +2457,12 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
             const folderNames = Object.keys(tree).sort();
             folderNames.forEach(folderName => {
                 const folder = tree[folderName];
+                const singleFile = compactFile(folder);
+                if (singleFile) {
+                    renderFile(singleFile, level);
+                    return;
+                }
+
                 const indent = level * 8;
                 const folderId = 'folder-' + searchId + '-' + folder.fullPath.replace(/[^a-zA-Z0-9]/g, '-');
 
@@ -2488,12 +2496,19 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                         <div class="folder-contents" id="\${folderId}" style="display: none;">
                 \`;
 
-                // Render files in this folder
-                folder.files.forEach(file => {
+                folder.files.forEach(file => renderFile(file, level + 1));
+                html += renderFolderTree(folder.subfolders, level + 1, searchId, workspaceRoot, color);
+
+                html += \`
+                        </div>
+                    </div>
+                \`;
+
+                function renderFile(file, fileLevel) {
                     const fileId = 'file-' + searchId + '-' + file.fullPath.replace(/[^a-zA-Z0-9]/g, '-');
 
                     html += \`
-                        <div class="file-item" style="margin-left: \${(level + 1) * 8}px;">
+                        <div class="file-item" style="margin-left: \${fileLevel * 8}px;">
                             <div class="file-header" onclick="toggleFile('\${fileId}')">
                                 <span class="file-expand-icon" id="icon-\${fileId}">▶</span>
                                 <span class="codicon codicon-file" style="font-size: 14px;"></span>
@@ -2532,7 +2547,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                                  onclick="openFileAtLine('\${file.fullPath}', \${group.line}, '\${workspaceRoot || ''}', event)"
                                  onmouseover="handleLineHover('\${file.fullPath}', \${group.line}, '\${workspaceRoot || ''}', event)"
                                  onmouseout="handleLineOut(event)"
-                                 style="cursor: pointer; margin-left: \${(level + 2) * 8}px;"
+                                 style="cursor: pointer; margin-left: \${(fileLevel + 1) * 8}px;"
                                  title="Click to open, Ctrl+Hover for preview">
                                 <span class="line-number">\${group.line}:</span>
                                 <span class="line-text">\${createMultiMatchPreview(group.lineText, group.matches)}</span>
@@ -2544,15 +2559,7 @@ export class MultipleFindViewProvider implements vscode.WebviewViewProvider {
                             </div>
                         </div>
                     \`;
-                });
-
-                // Recursively render subfolders
-                html += renderFolderTree(folder.subfolders, level + 1, searchId, workspaceRoot, color);
-
-                html += \`
-                        </div>
-                    </div>
-                \`;
+                }
             });
 
             return html;

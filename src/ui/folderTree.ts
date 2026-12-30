@@ -7,6 +7,15 @@ interface ResultFolder {
     subfolders: Record<string, ResultFolder>;
 }
 
+export function compactFile(folder: ResultFolder) {
+    if (folder.files.length !== 1 || Object.keys(folder.subfolders).length !== 0) {
+        return undefined;
+    }
+
+    const file = folder.files[0];
+    return folder.name === '.' ? file : { ...file, name: folder.name + '/' + file.name };
+}
+
 // The webview embeds this function, so it must be self-contained.
 export function buildFolderTree(fileMatchDetails: FileMatchDetail[]): Record<string, ResultFolder> {
     function createFolder(name: string, fullPath: string): ResultFolder {
